@@ -15,7 +15,7 @@ import { frameworkStatusLabel } from './skill-framework/frameworkStatus';
 import { frameworkLevelsOf } from './skill-framework/frameworkLevels';
 import { describeFrameworkError } from './skill-framework/frameworkErrors';
 import { StepTrain, type TrainStep } from './skill-framework/StepTrain';
-import { FrameworkHelp, type HelpSection } from './skill-framework/FrameworkHelp';
+import { FrameworkHelp } from './skill-framework/FrameworkHelp';
 import { NO_PROGRESS, WORKFLOW_STEPS, workflowStepStates, type WorkflowProgress, type WorkflowStep } from './skill-framework/workflowSteps';
 
 interface SkillFrameworkTabProps {
@@ -38,12 +38,15 @@ export function SkillFrameworkTab({ channel, orgName }: SkillFrameworkTabProps) 
   const [selected, setSelected] = useState<{ framework: CompetencyFrameworkDetails; isNew: boolean } | null>(null);
   const [confirmRetire, setConfirmRetire] = useState(false);
   const [progress, setProgress] = useState<WorkflowProgress>(NO_PROGRESS);
-  const [help, setHelp] = useState<{ open: boolean; section?: HelpSection }>({ open: false });
+  const [helpOpen, setHelpOpen] = useState(false);
+  // Sticks once a draft is saved, so "Make more changes" offers the export even for a framework that started empty.
+  const [savedOnce, setSavedOnce] = useState(false);
   const retire = useRetireCompetencyFramework();
 
   const choose = (next: typeof selected) => {
     retire.reset();
     setProgress(NO_PROGRESS);
+    setSavedOnce(false);
     setSelected(next);
   };
 
@@ -72,14 +75,14 @@ export function SkillFrameworkTab({ channel, orgName }: SkillFrameworkTabProps) 
         <button
           type="button"
           className="text-sm underline text-sunbird-theme-accent"
-          onClick={() => setHelp({ open: true, section: 'concepts' })}
+          onClick={() => setHelpOpen(true)}
           data-testid="skill-framework-help-open"
         >
           {t('userManagement.skillFramework.help.open')}
         </button>
       </div>
       <StepTrain steps={trainSteps} testId="skill-framework-train" />
-      <FrameworkHelp open={help.open} section={help.section} levels={levels} onOpenChange={(open) => setHelp({ open })} />
+      <FrameworkHelp open={helpOpen} levels={levels} onOpenChange={setHelpOpen} />
     </>
   );
 
@@ -103,7 +106,12 @@ export function SkillFrameworkTab({ channel, orgName }: SkillFrameworkTabProps) 
   const categoryCodes = levels.map((l) => l.code);
   // Nothing to export yet - just created, or opened later with no terms - so only the template is offered.
   const hasSkills = (framework.categories ?? []).some((c) => (c.terms?.length ?? 0) > 0);
-  const isEmpty = isNew || !hasSkills;
+  const isEmpty = !savedOnce && (isNew || !hasSkills);
+  const levelNames = Object.fromEntries(levels.map((l) => [l.code, l.name]));
+  const onProgress = (next: WorkflowProgress) => {
+    setProgress(next);
+    if (next.saved) setSavedOnce(true);
+  };
 
   return (
     <div className="flex flex-col gap-4" data-testid="skill-framework-tab">
@@ -160,9 +168,10 @@ export function SkillFrameworkTab({ channel, orgName }: SkillFrameworkTabProps) 
         frameworkId={framework.identifier}
         isEmpty={isEmpty}
         categoryCodes={categoryCodes}
+        levelNames={levelNames}
         editBlocked={FRAMEWORK_EDIT_BLOCKED_STATUSES.includes(status)}
-        onProgress={setProgress}
-        onOpenColumnHelp={() => setHelp({ open: true, section: 'columns' })}
+        onProgress={onProgress}
+        onOpenColumnHelp={() => setHelpOpen(true)}
       />
     </div>
   );

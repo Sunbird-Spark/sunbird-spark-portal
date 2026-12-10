@@ -26,6 +26,12 @@ describe('CompetencyFrameworkService', () => {
     });
   });
 
+  it('decodes the HTML entities Knowlg saves in names', async () => {
+    vi.mocked(mockClient.get).mockResolvedValueOnce({ data: { framework: { identifier: 'fw1', categories: [{ code: 'area', terms: [{ code: 'ce', name: 'Communication &amp; Ethics' }] }] } }, status: 200, headers: {} });
+    const res = await service.read('fw1');
+    expect(res.data.framework.categories?.[0]?.terms).toEqual([{ code: 'ce', name: 'Communication & Ethics' }]);
+  });
+
   it('reads and publishes by an encoded identifier', async () => {
     await service.read('fw 1');
     expect(mockClient.get).toHaveBeenCalledWith('/competency-framework/v3/read/fw%201');
@@ -99,6 +105,6 @@ describe('CompetencyFrameworkService', () => {
   });
 
   it('builds a blank template with exactly the headers TermSheetReader requires', () => {
-    expect(buildBlankTermSheet()).toBe('Category,Name,Code,Associated Terms,Description\n');
+    expect(buildBlankTermSheet()).toBe('Category,Name,Associated Terms,Description\n');
   });
 });
