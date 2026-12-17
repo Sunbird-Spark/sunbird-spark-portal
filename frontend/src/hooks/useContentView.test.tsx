@@ -31,6 +31,9 @@ vi.mock('./useViewerSummary', () => ({
   useMergeViewerSummaryRecord: () => mockMergeRecord,
 }));
 
+const mockRefreshSkills = vi.fn();
+vi.mock('./useSkillProfile', () => ({ useRefreshSkillsAfterAssessment: () => mockRefreshSkills }));
+
 const mockRecordAssessmentScore = vi.fn();
 vi.mock('./useAssessmentScores', () => ({
   useRecordAssessmentScore: () => mockRecordAssessmentScore,
@@ -115,6 +118,32 @@ describe('useContentView', () => {
 
     await waitFor(() => expect(mockViewUpdate).toHaveBeenCalled());
     expect(mockViewUpdate).toHaveBeenCalledWith(expect.objectContaining({ timespent: 0 }));
+  });
+
+  it('re-reads skills after a submitted assessment, not after ordinary content', async () => {
+    const { result } = renderHook(() =>
+      useContentView({ ...defaultParams, mimeType: 'application/vnd.sunbird.questionset' })
+    );
+    act(() => result.current({ eid: 'END', edata: { summary: [{ progress: 100 }] } }));
+    await waitFor(() => expect(mockViewEnd).toHaveBeenCalled());
+    expect(mockRefreshSkills).not.toHaveBeenCalled();
+
+    act(() => result.current({ eid: 'QUML_SUMMARY', edata: { score: 8, endpageseen: true } }));
+    await waitFor(() => expect(mockRefreshSkills).toHaveBeenCalledTimes(1));
+  });
+
+  it('does not mark a submitted question set incomplete when its END event follows', async () => {
+    const { result } = renderHook(() =>
+      useContentView({ ...defaultParams, mimeType: 'application/vnd.sunbird.questionset' })
+    );
+    act(() => {
+      result.current({ eid: 'QUML_SUMMARY', edata: { score: 8, endpageseen: true } });
+      result.current({ eid: 'END', edata: { summary: [{ progress: 50 }] } });
+    });
+
+    await waitFor(() => expect(mockViewEnd).toHaveBeenCalled());
+    expect(mockPatchSummary).toHaveBeenCalledTimes(1);
+    expect(mockPatchSummary).toHaveBeenCalledWith('course_1', 'content_1', 2, expect.anything());
   });
 
   it('sends a viewAssess for a question set QUML_SUMMARY event with a completed score', async () => {

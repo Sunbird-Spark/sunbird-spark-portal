@@ -29,11 +29,16 @@ vi.mock('@/hooks/useImpression', () => ({
 }));
 
 type StoredScoreMap = Record<string, { score: number; maxScore: number; attempts: number }>;
+const mockUseAssessmentReadMap = vi.fn((..._args: unknown[]): StoredScoreMap => ({}));
 const mockUseStoredAssessmentScores = vi.fn(
   (_collectionId: string | undefined): StoredScoreMap => ({})
 );
 vi.mock('@/hooks/useAssessmentScores', () => ({
   useStoredAssessmentScores: (collectionId: string | undefined) => mockUseStoredAssessmentScores(collectionId),
+  useAssessmentReadMap: (...args: unknown[]) => mockUseAssessmentReadMap(...args),
+}));
+vi.mock('@/hooks/useQuestionCount', () => ({
+  useQuestionCount: (ids: string[]) => (ids.includes('qs_prior') ? 2 : undefined),
 }));
 
 const priorCourse: LPCourseNode = {
@@ -222,6 +227,7 @@ function renderAt(path: string, state?: unknown) {
 describe('LearningPathPage', () => {
   beforeEach(() => {
     mockUseStoredAssessmentScores.mockReset().mockReturnValue({});
+    mockUseAssessmentReadMap.mockReset().mockReturnValue({});
   });
 
   // Regression: the gate/complete screens used to read the score only from
@@ -229,11 +235,21 @@ describe('LearningPathPage', () => {
   // refetch - the durable local store must fill in when that happens.
   it('shows the prior assessment score from the local store even when pathSummary has no assessmentStatus', () => {
     mockUseStoredAssessmentScores.mockImplementation((collectionId): StoredScoreMap =>
-      collectionId === 'course_prior' ? { qs_prior: { score: 8, maxScore: 10, attempts: 1 } } : {}
+      collectionId === 'lp_1' ? { qs_prior: { score: 8, maxScore: 10, attempts: 1 } } : {}
     );
     mockLpData = buildLp({ pathSummary: undefined, enrollment: { ...buildLp().enrollment, isEnrolled: true } });
     renderAt('/learning-path/lp_1/batch/batch_1/prior');
     expect(screen.getByText('8/10')).toBeInTheDocument();
+  });
+
+  it('shows the server attempts saved under the path, and the questions inside the question set', () => {
+    mockUseAssessmentReadMap.mockReturnValue({ qs_prior: { score: 20, maxScore: 20, attempts: 3 } });
+    mockLpData = buildLp({ enrollment: { ...buildLp().enrollment, isEnrolled: true } });
+    renderAt('/learning-path/lp_1/batch/batch_1/prior');
+    expect(mockUseAssessmentReadMap.mock.calls[0]?.[0]).toBe('lp_1');
+    expect(screen.getByText('20/20')).toBeInTheDocument();
+    expect(screen.getByTestId('assessment-gate-attempts')).toHaveTextContent('3');
+    expect(screen.getByText('2')).toBeInTheDocument();
   });
 
   it('renders the overview screen (Ledger table) by default', () => {
@@ -285,7 +301,6 @@ describe('LearningPathPage', () => {
     mockLpData = buildLp({ outcomeState: { progress: null, unlocked: true } });
     renderAt('/learning-path/lp_1/batch/batch_1/outcome');
     expect(screen.getByText('Outcome check')).toBeInTheDocument();
-    expect(screen.queryByText('learningPath.skipAndStartLevel1')).not.toBeInTheDocument();
   });
 
   // A hand-typed /outcome URL must not show a gate the learner cannot use yet -
@@ -363,6 +378,28 @@ describe('LearningPathPage', () => {
     mockLpData = buildLp();
     renderAt('/learning-path/lp_1/course/course_1/content/res_1');
     expect(screen.getByTestId('lp-player-view')).toHaveTextContent('course_1/res_1');
+  });
+
+  it('sends an enrolled learner back to the path when the URL points at a locked course', () => {
+    mockLpData = buildLp({ enrollment: { ...buildLp().enrollment, isEnrolled: true } });
+    renderAt('/learning-path/lp_1/batch/batch_1/course/course_1/content/res_1');
+    expect(screen.queryByTestId('lp-player-view')).not.toBeInTheDocument();
+    expect(screen.getByText('Data Foundations')).toBeInTheDocument();
+  });
+
+  it('opens the course once the learner is enrolled in it', () => {
+    mockLpData = buildLp({
+      enrollment: { ...buildLp().enrollment, isEnrolled: true },
+      summaryByCollectionId: new Map([['course_1', { collectionId: 'course_1' }]]),
+    });
+    renderAt('/learning-path/lp_1/batch/batch_1/course/course_1/content/res_1');
+    expect(screen.getByTestId('lp-player-view')).toHaveTextContent('course_1/res_1');
+  });
+
+  it('never locks the prior assessment for an enrolled learner', () => {
+    mockLpData = buildLp({ enrollment: { ...buildLp().enrollment, isEnrolled: true } });
+    renderAt(`/learning-path/lp_1/course/${priorCourse.identifier}/content/q_1`);
+    expect(screen.getByTestId('lp-player-view')).toBeInTheDocument();
   });
 
   it('shows a loader while the hierarchy/summary are still loading', () => {

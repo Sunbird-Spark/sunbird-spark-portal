@@ -4,16 +4,13 @@ import { useLearningPath } from '@/hooks/useLearningPath';
 import { usePermissions } from '@/hooks/usePermission';
 import useImpression from '@/hooks/useImpression';
 import PageLoader from '@/components/common/PageLoader';
-import { LevelDetailView } from '@/components/learningPath/LevelDetailView';
 import { usePathSkills } from '@/hooks/usePathSkills';
-import { AssessmentGate } from '@/components/learningPath/AssessmentGate';
-import { PathCompletionView } from '@/components/learningPath/PathCompletionView';
+import { usePathAssessmentResults } from '@/hooks/usePathAssessmentResults';
 import { LearningPathOverview } from './LearningPathOverview';
 import { LearningPathPlayerView } from './LearningPathPlayerView';
+import { AssessmentScreen, CompletionScreen, LevelScreen } from './LearningPathScreens';
 import { LearningPathStatusView } from './LearningPathStatusView';
-import { useStoredAssessmentScores } from '@/hooks/useAssessmentScores';
-import { mergeAssessmentSources, resolveAssessmentInfo } from '@/services/learningPath/learningPathAssessment';
-import type { ScoreRow } from '@/components/learningPath/ScoreRows';
+import { isCourseLocked } from '@/services/learningPath/learningPathProgress';
 
 const LearningPathPage = () => {
   const navigate = useNavigate();
@@ -36,30 +33,13 @@ const LearningPathPage = () => {
   });
 
   const lp = useLearningPath(pathId, contextId);
-  const { model, policy, levelStatuses, pathSummary, outcomeState, enrollment } = lp;
+  const { model, pathSummary, enrollment } = lp;
 
   // Computed once for the whole page so the overview card and every level card agree, and the
   // profile is fetched once rather than per level.
   const pathSkills = usePathSkills(model, lp.summaryByCollectionId, pathSummary);
 
-  // Durable local scores (survive the `['viewerSummary']` refetch that wipes
-  // `pathSummary.assessmentStatus`) - merged with the path record below via
-  // `mergeAssessmentSources` so a submitted score never disappears after a
-  // cache invalidation/reload (see bug: prior/outcome score reverts to "—").
-  const priorLocalScores = useStoredAssessmentScores(model.priorAssessment?.identifier);
-  const outcomeLocalScores = useStoredAssessmentScores(model.outcomeAssessment?.identifier);
-  const getPriorScore = () =>
-    resolveAssessmentInfo(
-      model.priorAssessment?.identifier,
-      model.priorAssessment?.leafIds,
-      mergeAssessmentSources(pathSummary, priorLocalScores)
-    );
-  const getOutcomeScore = () =>
-    resolveAssessmentInfo(
-      model.outcomeAssessment?.identifier,
-      model.outcomeAssessment?.leafIds,
-      mergeAssessmentSources(pathSummary, outcomeLocalScores)
-    );
+  const results = usePathAssessmentResults(pathId, lp);
 
   const basePath = contextId ? `/learning-path/${pathId}/batch/${contextId}` : `/learning-path/${pathId}`;
   const goOverview = () => navigate(basePath);
@@ -80,6 +60,10 @@ const LearningPathPage = () => {
   }
 
   if (courseId && contentId) {
+    // The rows don't link to a locked course, but a saved or hand-typed URL still could.
+    if (enrollment.isEnrolled && isCourseLocked(model, courseId, lp.summaryByCollectionId, pathSummary)) {
+      return <Navigate to={basePath} replace />;
+    }
     return (
       <LearningPathPlayerView
         lp={lp}
@@ -95,109 +79,41 @@ const LearningPathPage = () => {
     );
   }
 
-  if (location.pathname.endsWith('/prior') && model.priorAssessment) {
-    // Unenrolled learners must never reach this gate - see bug: unenrolled
-    // learner able to press "Start assessment" only to be stopped one screen
-    // later by the player's "must join" dialog. Mirrors the /outcome guard below.
-    if (!enrollment.isEnrolled) {
-      return <Navigate to={basePath} replace />;
-    }
+  // The prior/outcome/complete/status screens are the last part of the URL.
+  const screen = location.pathname.split('/').pop();
+
+  if (screen === 'prior' && model.priorAssessment) {
     return (
-      <div className="flex-1 min-w-0 mx-auto max-w-[85rem] px-6 py-7">
-        <AssessmentGate
-          variant="prior"
-          assessment={model.priorAssessment}
-          policy={policy}
-          allSkills={model.allSkills}
-          bestScore={getPriorScore()}
-          onStart={() => openCourse(model.priorAssessment!.identifier, model.priorAssessment!.leafIds[0] ?? '')}
-          onSkip={goOverview}
-          onBack={goOverview}
-        />
-      </div>
+      <AssessmentScreen
+        variant="prior"
+        lp={lp}
+        bestScore={results.prior}
+        pathLink={basePath}
+        onOpenCourse={openCourse}
+        onBack={goOverview}
+      />
     );
   }
 
-  if (location.pathname.endsWith('/outcome')) {
-    // Unreachable when locked (the rail/ledger rows only fire onOpenOutcome once
-    // unlocked), but a hand-typed URL must still redirect rather than show a gate
-    // the learner cannot use yet.
-    if (!model.outcomeAssessment || !outcomeState.unlocked) {
-      return <Navigate to={basePath} replace />;
-    }
+  if (screen === 'outcome') {
     return (
-      <div className="flex-1 min-w-0 mx-auto max-w-[85rem] px-6 py-7">
-        <AssessmentGate
-          variant="outcome"
-          assessment={model.outcomeAssessment}
-          allSkills={model.allSkills}
-          bestScore={getOutcomeScore()}
-          onStart={() => openCourse(model.outcomeAssessment!.identifier, model.outcomeAssessment!.leafIds[0] ?? '')}
-          onBack={goOverview}
-        />
-      </div>
+      <AssessmentScreen
+        variant="outcome"
+        lp={lp}
+        bestScore={results.outcome}
+        pathLink={basePath}
+        onOpenCourse={openCourse}
+        onBack={goOverview}
+      />
     );
   }
 
-  if (location.pathname.endsWith('/complete')) {
-    const scores: ScoreRow[] = [];
-    if (model.priorAssessment) {
-      const s = getPriorScore();
-      scores.push({
-        name: model.priorAssessment.name,
-        sub: t('learningPath.priorAssessmentSub'),
-        score: s ? `${s.score}/${s.maxScore}` : '—',
-        pct: s && s.maxScore > 0 ? Math.round((s.score / s.maxScore) * 100) : 0,
-      });
-    }
-    if (model.outcomeAssessment) {
-      const s = getOutcomeScore();
-      scores.push({
-        name: model.outcomeAssessment.name,
-        sub: t('learningPath.outcomeAssessmentSub'),
-        score: s ? `${s.score}/${s.maxScore}` : '—',
-        pct: s && s.maxScore > 0 ? Math.round((s.score / s.maxScore) * 100) : 0,
-      });
-    }
-    return (
-      <div className="flex-1 min-w-0 px-6 py-7">
-        <PathCompletionView
-          pathTitle={model.name}
-          levelCount={model.levels.length}
-          scores={scores}
-          skills={(pathSkills.summary?.skills ?? []).filter((s) => s.state === 'held').map((s) => pathSkills.name(s.code))}
-          hasCertificate={(pathSummary?.issuedCertificates?.length ?? 0) > 0}
-        />
-      </div>
-    );
-  }
+  if (screen === 'complete') return <CompletionScreen lp={lp} results={results} pathSkills={pathSkills} />;
+  if (screen === 'status') return <LearningPathStatusView lp={lp} pathLink={basePath} pathSkills={pathSkills} />;
 
-  if (location.pathname.endsWith('/status')) {
-    return <LearningPathStatusView lp={lp} pathLink={basePath} pathSkills={pathSkills} />;
-  }
-
-  if (levelId) {
-    const idx = model.levels.findIndex((l) => l.identifier === levelId);
-    const level = model.levels[idx];
-    if (level) {
-      return (
-        <div className="flex-1 min-w-0 mx-auto max-w-[85rem] px-6 py-7">
-          <LevelDetailView
-            level={level}
-            levelNumber={idx + 1}
-            progress={lp.levelProgress[idx] ?? { pct: 0, completed: 0, total: 0, doneCourses: 0 }}
-            status={levelStatuses[idx] ?? 'locked'}
-            summaryByCollectionId={lp.summaryByCollectionId}
-            pathSummary={pathSummary}
-            isEnrolled={enrollment.isEnrolled}
-            stateOf={enrollment.isEnrolled ? pathSkills.stateOf : undefined}
-            skillName={pathSkills.name}
-            onBack={goOverview}
-            onOpenCourse={openCourse}
-          />
-        </div>
-      );
-    }
+  const level = model.levels.find((l) => l.identifier === levelId);
+  if (level) {
+    return <LevelScreen lp={lp} level={level} pathSkills={pathSkills} onOpenCourse={openCourse} onBack={goOverview} />;
   }
 
   return (
