@@ -73,3 +73,48 @@ export function normalizeScormAssessEvent(event: unknown): unknown {
     },
   };
 }
+
+/**
+ * Sum an attempt's accumulated ASSESS events into attempt totals.
+ *
+ * The Viewer Service's `/v1/assessment/submit` receives the raw ASSESS events,
+ * but sending explicit totals alongside them means neither the service nor the
+ * UI has to re-derive them. Mirrors how the legacy course service aggregates
+ * `content/state/update` assessments: total score is the sum of `edata.score`
+ * and total max is the sum of `edata.item.maxscore`.
+ */
+export function sumAssessEventTotals(events: unknown[]): { score: number; maxScore: number } {
+  let score = 0;
+  let maxScore = 0;
+  events.forEach((event) => {
+    if (!event || typeof event !== "object") return;
+    const edata = (event as { edata?: Record<string, unknown> }).edata;
+    if (!edata) return;
+    const eventScore = toNumber(edata.score);
+    if (typeof eventScore === "number") score += eventScore;
+    const item = edata.item as { maxscore?: unknown } | undefined;
+    const eventMax = toNumber(item?.maxscore);
+    if (typeof eventMax === "number") maxScore += eventMax;
+  });
+  return { score, maxScore };
+}
+
+/** The event's id, upper-cased ("START", "END", ...); '' for a raw string payload. */
+export function eventIdOf(event: TelemetryEvent): string {
+  const raw = event?.data ?? event;
+  if (typeof raw === 'string') return '';
+  return ((event?.eid ?? (event?.data as { eid?: string } | undefined)?.eid ?? event?.type ?? '') as string).toUpperCase();
+}
+
+/** A START event's timestamp, from its payload or the event itself. */
+export function startTimestampOf(event: TelemetryEvent): number | undefined {
+  const raw = event?.data ?? event;
+  return (raw as { ets?: number } | undefined)?.ets ?? event?.ets;
+}
+
+/** View/update's "timespent" (seconds): the END event's edata.duration, per the Viewer Service spec. */
+export function endDurationOf(event: TelemetryEvent): number {
+  const raw = event?.data ?? event;
+  const duration = (raw as { edata?: { duration?: unknown } } | undefined)?.edata?.duration;
+  return typeof duration === 'number' ? duration : 0;
+}
